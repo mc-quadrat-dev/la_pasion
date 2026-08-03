@@ -1,0 +1,20 @@
+{
+  "name": "sound-of-conil-pattern",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Animiertes SVG-Hintergrund-Pattern + MP4-Render-Pipeline",
+  "scripts": {
+    "build": "node build.mjs",
+    "render": "node render-mp4.mjs",
+    "render:desktop": "node render-mp4.mjs desktop",
+    "render:mobile": "node render-mp4.mjs mobile"
+  },
+  "devDependencies": {
+    "ffmpeg-static": "^5.2.0",
+    "puppeteer-core": "^23.0.0"
+  },
+  "dependencies": {
+    "gifenc": "^1.0.3"
+  }
+}
