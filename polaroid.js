@@ -144,7 +144,7 @@ function analyzeItem(item, level = 2) {
   if (level >= 2 || !item.A) {
     item.vmode = vectorMode(item);
     if (item.vmode === 'recolor' && item.svg.noInk) throw new Error('Keine farbigen Flächen im SVG. Unter „Verfeinern“ die Methode „Nachzeichnen“ wählen.');
-    item.A = item.vmode === 'recolor' ? analyzeMono(item.svgMono) : analyzeRaster(item.source, item.s);
+    item.A = item.vmode === 'recolor' ? analyzeMono(item.svgMono) : analyzeRaster(item.source, item.s, item.cs ||= {});
   }
   if (item.vmode !== 'recolor') { if (level >= 1 || !item.T) item.T = traceInk(item.A, item.s); }
   else item.T = null;
@@ -202,7 +202,11 @@ async function shoot(file) {
   const item = { id: ++uid, file, name: file.name, s: { ...ITEM_DEFAULTS }, nameEdited: false };
   setName(item, nameFromFile(file.name));
   setLed('busy');
-  const proc = (async () => { await loadSource(item); await nextFrame(); analyzeItem(item); })();
+  const proc = (async () => {
+    await loadSource(item);
+    if (item.kind === 'svg') { item.svgCs = svgColorState(item); svgColorRoles(item); await prepareSvgMono(item); }
+    await nextFrame(); analyzeItem(item);
+  })();
   proc.catch(() => {});
 
   closeRefine(); closePop();
@@ -522,8 +526,50 @@ function bindPanel(item) {
   const vm = item.vmode || vectorMode(item);
   $('#rowVector').hidden = item.kind !== 'svg';
   el.panel.querySelectorAll('[data-raster]').forEach(r => { r.hidden = vm === 'recolor'; });
-  if (vm !== 'recolor') $('#rowKnock').hidden = item.A ? item.A.mode !== 'alpha' : item.s.mode === 'bg';
+  renderChips(item);
 }
+
+/* ---------- Farben: je Hauptfarbe einfärben oder frei lassen */
+function colorChips(item) {
+  if ((item.vmode || vectorMode(item)) === 'recolor') {
+    const cs = item.svgCs; if (!cs) return [];
+    const used = new Set(item.svg.cols.filter(c => !c.bg).map(c => c.cluster));
+    const chips = cs.palette.map((c, i) => (used.has(i) ? { key: i, rgb: c.rgb, ink: cs.override[i] ?? c.auto } : null)).filter(Boolean);
+    const bg = item.svg.cols.find(c => c.bg);
+    if (bg) chips.push({ key: 'bg', rgb: bg.rgb, ink: cs.override.bg ?? bg.auto, bg: true });
+    return chips;
+  }
+  const cs = item.cs; if (!cs?.palette) return [];
+  return cs.palette.map((c, i) => ({ key: i, rgb: c.rgb, ink: cs.override[i] ?? c.auto }));
+}
+function renderChips(item) {
+  const chips = colorChips(item), box = $('#chips');
+  $('#rowColors').hidden = $('#colorsHint').hidden = chips.length < 2;
+  box.replaceChildren(...chips.map(c => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = c.bg ? 'chip bg' : 'chip'; b.dataset.key = c.key;
+    b.style.setProperty('--c', `rgb(${c.rgb.join(',')})`);
+    b.setAttribute('aria-pressed', String(c.ink));
+    const what = c.bg ? 'Hintergrundfläche' : 'Farbe';
+    b.title = `${what}: ${c.ink ? 'wird eingefärbt' : 'bleibt frei'}`;
+    b.setAttribute('aria-label', b.title);
+    return b;
+  }));
+}
+$('#chips').addEventListener('click', async e => {
+  const b = e.target.closest('.chip'); if (!b || !current) return;
+  const item = current, key = b.dataset.key === 'bg' ? 'bg' : +b.dataset.key;
+  const ink = b.getAttribute('aria-pressed') !== 'true';
+  const others = colorChips(item).filter(c => String(c.key) !== b.dataset.key && c.ink).length;
+  if (!ink && !others) { toast('Mindestens eine Farbe muss eingefärbt bleiben.'); return; }
+  Sound.play('click');
+  try {
+    if ((item.vmode || vectorMode(item)) === 'recolor') {
+      item.svgCs.override[key] = ink; svgColorRoles(item); await prepareSvgMono(item);
+    } else item.cs.override[key] = ink;
+    refresh(item, 2);
+  } catch (err) { toast(err.message || String(err)); }
+});
 let refineTimer = null;
 el.panel.addEventListener('input', e => {
   const inp = e.target.closest('[data-k]'); if (!inp || !current) return;
@@ -551,10 +597,12 @@ function refresh(item, level) {
     updateMini(item);
   } catch (e) { toast(e.message || String(e)); }
 }
-$('#pReset').addEventListener('click', () => {
+$('#pReset').addEventListener('click', async () => {
   if (!current) return;
-  current.s = { ...ITEM_DEFAULTS }; current.A = null; current.T = null;
-  refresh(current, 2);
+  const item = current;
+  item.s = { ...ITEM_DEFAULTS }; item.A = null; item.T = null; item.cs = null;
+  if (item.svgCs) { item.svgCs.override = {}; svgColorRoles(item); await prepareSvgMono(item); }
+  refresh(item, 2);
 });
 
 /* ================================================================ Ablegen, Auswählen, Einfügen, Kamera-Knöpfe */

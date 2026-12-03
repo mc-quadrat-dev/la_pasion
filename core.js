@@ -202,7 +202,14 @@ async function loadSvg(item, text) {
     el.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
     el.setAttribute('width', 1000); el.setAttribute('height', 1000 * vb.h / vb.w);
 
-    let hasImage = false, hasText = false, knockCount = 0, inkCount = 0, firstShape = true, bgRemoved = false;
+    let hasImage = false, hasText = false, firstShape = true, bgRemoved = false;
+    // Jede Füllfarbe bekommt ein Kürzel LPC<n>; welche davon eingefärbt wird, entscheidet svgRoles().
+    const cols = [], colKey = new Map();
+    const colId = (rgb, bg) => {
+      const key = (bg ? 'bg:' : '') + rgb.map(Math.round).join(',');
+      if (!colKey.has(key)) { colKey.set(key, cols.length); cols.push({ rgb: rgb.map(Math.round), white: isWhite(rgb), bg: !!bg }); }
+      return 'LPC' + colKey.get(key);
+    };
     const walk = node => {
       for (const ch of node.children) {
         const tag = ch.tagName.toLowerCase();
@@ -211,29 +218,25 @@ async function loadSvg(item, text) {
         if (tag === 'text') hasText = true;
         if (SHAPE_TAGS.has(tag)) {
           const cs = getComputedStyle(ch);
-          const role = p => {
+          const paint = p => {
             const v = cs.getPropertyValue(p);
-            if (!v || v === 'none') return 'none';
-            if (v.startsWith('url(')) return gradientRole(el, v);
-            const rgb = parseColor(v);
-            if (!rgb) return 'none';
-            return isWhite(rgb) ? 'knock' : 'ink';
+            if (!v || v === 'none') return null;
+            if (v.startsWith('url(')) return gradientColor(el, v);
+            return parseColor(v);
           };
-          let fr = role('fill'), sr = role('stroke');
-          // vollflächiger Hintergrund als erstes Element → entfernen
-          if (firstShape && (fr !== 'none') && ['rect', 'path', 'polygon'].includes(tag)) {
+          const fc = paint('fill'), sc = paint('stroke');
+          let fill = fc ? colId(fc) : 'none', stroke = sc ? colId(sc) : 'none';
+          // vollflächiger Hintergrund als erstes Element: eigene Farbe, wird standardmäßig nicht eingefärbt
+          if (firstShape && fc && ['rect', 'path', 'polygon'].includes(tag)) {
             try {
               const bb = ch.getBBox();
               const noTransform = !ch.closest('[transform]');
-              if (noTransform && bb.width * bb.height >= 0.95 * vb.w * vb.h) { fr = 'none'; sr = 'none'; bgRemoved = true; }
+              if (noTransform && bb.width * bb.height >= 0.95 * vb.w * vb.h) { fill = colId(fc, true); stroke = 'none'; bgRemoved = true; }
             } catch (e) { /* ignore */ }
           }
-          if (fr !== 'none' || sr !== 'none') firstShape = false;
-          const tok = r => r === 'ink' ? 'LPINK' : r === 'knock' ? 'LPKNOCK' : 'none';
-          if (fr === 'ink' || sr === 'ink') inkCount++;
-          if (fr === 'knock' || sr === 'knock') knockCount++;
+          if (fc || sc) firstShape = false;
           const st = (ch.getAttribute('style') || '').trim();
-          ch.setAttribute('style', (st && !st.endsWith(';') ? st + ';' : st) + `fill:${tok(fr)};stroke:${tok(sr)}`);
+          ch.setAttribute('style', (st && !st.endsWith(';') ? st + ';' : st) + `fill:${fill};stroke:${stroke}`);
         }
         walk(ch);
       }
@@ -241,14 +244,12 @@ async function loadSvg(item, text) {
     walk(el);
     const ser = new XMLSerializer();
     const inner = [...el.childNodes].map(n => ser.serializeToString(n)).join('');
-    item.svg = { text, vb, inner, hasImage, hasText, knock: knockCount > 0, bgRemoved, noInk: inkCount === 0 };
+    item.svg = { text, vb, inner, cols, hasImage, hasText, bgRemoved };
     item.srcInfo = `SVG · ${fmt(vb.w)}×${fmt(vb.h)}`;
 
     // Analyse-Raster: Tinte schwarz, Aussparungen weiß
     const sc = ANALYSIS_MAX / Math.max(vb.w, vb.h);
     const cw = Math.max(1, Math.round(vb.w * sc)), ch = Math.max(1, Math.round(vb.h * sc));
-    const mono = svgWrap(vb, cw, ch, inner.replaceAll('LPINK', '#000').replaceAll('LPKNOCK', '#fff'));
-    item.svgMono = await rasterizeSvg(mono, cw, ch);
     item.svgScale = sc;
     // Original in Farbe (für den Modus "Nachzeichnen")
     item.svgOrigWrap = { vb, cw, ch };
@@ -263,16 +264,32 @@ async function loadSvg(item, text) {
   od.setAttribute('width', cw); od.setAttribute('height', ch);
   od.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   item.source = await rasterizeSvg(new XMLSerializer().serializeToString(od), cw, ch);
+  await prepareSvgMono(item);
 }
 
-function gradientRole(svgEl, val) {
+// Rolle je SVG-Farbe: ink (wird eingefärbt), knock (ausgespart), none (entfällt).
+// Ohne Farbtrennung: Weiß wird ausgespart, eine vollflächige Hintergrundfläche entfällt, alles andere wird eingefärbt.
+function svgRoles(item) {
+  return item.svgRoles || item.svg.cols.map(c => (c.bg ? 'none' : c.white ? 'knock' : 'ink'));
+}
+function svgInner(item, ink, knock) {
+  const r = svgRoles(item);
+  return item.svg.inner.replace(/LPC(\d+)/g, (_, i) => (r[i] === 'ink' ? ink : r[i] === 'knock' ? knock : 'none'));
+}
+async function prepareSvgMono(item) {
+  const r = svgRoles(item), { vb, cw, ch } = item.svgOrigWrap;
+  item.svg.noInk = !r.includes('ink');
+  item.svg.knock = r.includes('knock');
+  item.svgMono = await rasterizeSvg(svgWrap(vb, cw, ch, svgInner(item, '#000', '#fff')), cw, ch);
+}
+
+function gradientColor(svgEl, val) {
+  // Verlauf: Mittelwert der Stopps (rein weiße Verläufe bleiben weiß)
   const id = (val.match(/url\(["']?#([^"')]+)/) || [])[1];
   const g = id && svgEl.querySelector(`[id="${CSS.escape(id)}"]`);
-  if (!g) return 'ink';
-  const stops = g.querySelectorAll('stop');
-  if (!stops.length) return 'ink';
-  for (const s of stops) if (!isWhite(parseColor(getComputedStyle(s).stopColor))) return 'ink';
-  return 'knock';
+  const stops = g ? [...g.querySelectorAll('stop')].map(st => parseColor(getComputedStyle(st).stopColor)).filter(Boolean) : [];
+  if (!stops.length) return [0, 0, 0];
+  return [0, 1, 2].map(k => stops.reduce((a, c) => a + c[k], 0) / stops.length);
 }
 
 function svgWrap(vb, w, h, inner) {
@@ -337,7 +354,8 @@ function boxBlur(src, w, h, r) {
   return out;
 }
 
-function analyzeRaster(canvas, s) {
+function analyzeRaster(canvas, s, cs) {
+  // cs: Farbtrennung (nur Kamera-Version), siehe applyColors()
   const w = canvas.width, h = canvas.height, N = w * h;
   const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
 
@@ -357,7 +375,7 @@ function analyzeRaster(canvas, s) {
 
   let bg = [255, 255, 255], knock = false;
   if (mode === 'bg') bg = [median(R), median(Gc), median(B)];
-  else {
+  else if (!cs) {
     if (s.knockout === 'on') knock = true;
     else if (s.knockout === 'auto') {
       let op = 0, wh = 0;
@@ -387,6 +405,7 @@ function analyzeRaster(canvas, s) {
   } else {
     for (let p = 0; p < N; p++) ink[p] = clamp((c[p] - floor) / (1 - floor), 0, 1);
   }
+  if (cs) applyColors(cs, d, ink, w, h, mode === 'bg' ? bg : null, mode + bg.join(','));
   ink = boxBlur(boxBlur(ink, w, h, Math.round(s.smooth)), w, h, Math.round(s.smooth));
 
   // Störpixel entfernen (kleine Inseln)
@@ -443,6 +462,185 @@ function analyzeMono(canvas) {
   }
   if (x1 < 0) throw new Error('Das SVG scheint leer zu sein.');
   return { w, h, ink, bbox: { x0, y0, x1, y1 }, mode: 'svg' };
+}
+
+/* ---------------------------------------------------------------- Farbtrennung
+   Mehrfarbige Logos: Hauptfarben finden und je Farbe festlegen, ob sie eingefärbt wird oder frei bleibt.
+   Vorgabe: dunkle Farben werden eingefärbt; helle Farben bleiben frei, wenn sie überwiegend an dunkle grenzen
+   (gelber Kreis im blauen Quadrat), sonst werden sie ebenfalls eingefärbt (hellgraue Schrift auf Weiß). */
+const LIGHT_L = 70;     // ab dieser Helligkeit (L*) gilt eine Farbe als hell
+const SRGB_LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+function rgbToLab(r, g, b) {
+  const R = SRGB_LIN[r], Gl = SRGB_LIN[g], B = SRGB_LIN[b];
+  const f = t => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const x = f((0.4124 * R + 0.3576 * Gl + 0.1805 * B) / 0.95047), y = f(0.2126 * R + 0.7152 * Gl + 0.0722 * B), z = f((0.0193 * R + 0.1192 * Gl + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+const dE = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+// Farbe eines Pixels; vor einer Hintergrundfarbe wird der Kantenanteil herausgerechnet
+function pureColor(d, i, cov, bg) {
+  if (!bg) return [d[i], d[i + 1], d[i + 2]];
+  const a = Math.max(cov, 0.25);
+  return [0, 1, 2].map(k => clamp(Math.round(bg[k] + (d[i + k] - bg[k]) / a), 0, 255));
+}
+
+// Hauptfarben: Häufigkeitsspitzen als Startwerte, dann einige k-Means-Runden in Lab, ähnliche Farben zusammenlegen
+function colorPalette(d, cov, w, h, bg) {
+  const N = w * h, stride = Math.max(1, Math.floor(N / 80000));
+  const px = [];
+  for (let p = 0; p < N; p += stride) {
+    if (cov[p] < 0.9 || d[p * 4 + 3] < 230) continue;
+    const rgb = pureColor(d, p * 4, cov[p], bg);
+    px.push({ rgb, lab: rgbToLab(rgb[0], rgb[1], rgb[2]) });
+  }
+  if (!px.length) return [];
+  const hist = new Map();
+  for (const q of px) {
+    const k = (q.rgb[0] >> 4) << 8 | (q.rgb[1] >> 4) << 4 | q.rgb[2] >> 4;
+    const e = hist.get(k); if (e) e.n++; else hist.set(k, { n: 1, q });
+  }
+  let C = [];
+  for (const e of [...hist.values()].sort((a, b) => b.n - a.n)) {
+    if (C.length >= 8 || e.n < px.length * 0.004) break;
+    if (C.every(c => dE(c.lab, e.q.lab) >= 20)) C.push({ lab: e.q.lab.slice(), rgb: e.q.rgb.slice() });
+  }
+  if (!C.length) C = [{ lab: px[0].lab.slice(), rgb: px[0].rgb.slice() }];
+  const assign = () => {
+    C.forEach(c => { c.n = 0; c.sl = [0, 0, 0]; c.sr = [0, 0, 0]; });
+    for (const q of px) {
+      let bi = 0, bd = Infinity;
+      for (let j = 0; j < C.length; j++) { const dd = dE(q.lab, C[j].lab); if (dd < bd) { bd = dd; bi = j; } }
+      const c = C[bi]; c.n++;
+      for (let k = 0; k < 3; k++) { c.sl[k] += q.lab[k]; c.sr[k] += q.rgb[k]; }
+    }
+    C = C.filter(c => c.n > 0);
+    C.forEach(c => { c.lab = c.sl.map(v => v / c.n); c.rgb = c.sr.map(v => Math.round(v / c.n)); });
+  };
+  for (let it = 0; it < 6; it++) assign();
+  // ähnliche Farben zusammenlegen (z. B. Verläufe, Glanzlichter)
+  for (let merged = true; merged;) {
+    merged = false;
+    for (let a = 0; a < C.length && !merged; a++) for (let b = a + 1; b < C.length && !merged; b++) {
+      if (dE(C[a].lab, C[b].lab) < 15) {
+        const n = C[a].n + C[b].n;
+        C[a].lab = C[a].lab.map((v, k) => (v * C[a].n + C[b].lab[k] * C[b].n) / n);
+        C[a].rgb = C[a].rgb.map((v, k) => Math.round((v * C[a].n + C[b].rgb[k] * C[b].n) / n));
+        C[a].n = n; C.splice(b, 1); merged = true;
+      }
+    }
+  }
+  C = C.filter(c => c.n >= px.length * 0.006).sort((a, b) => b.n - a.n).slice(0, 6);
+  if (!C.length) C = [{ lab: px[0].lab, rgb: px[0].rgb, n: px.length }];
+  assign();
+  return C.map(c => ({ rgb: c.rgb, lab: c.lab, share: c.n / px.length }));
+}
+
+// Nachschlagetabelle (6 Bit je Kanal): nächste Hauptfarbe und Anteil „eingefärbt“ (weich zwischen Farbe und frei)
+function colorLut(pal, isInk) {
+  const near = new Int8Array(1 << 18).fill(-1), amt = new Float32Array(1 << 18);
+  const fill = q => {
+    const L = rgbToLab(((q >> 12) & 63) * 4 + 2, ((q >> 6) & 63) * 4 + 2, (q & 63) * 4 + 2);
+    let bi = 0, bd = Infinity, I = null, dI = Infinity, F = null, dF = Infinity;
+    pal.forEach((c, j) => {
+      const dd = dE(L, c.lab);
+      if (dd < bd) { bd = dd; bi = j; }
+      if (isInk && isInk[j] && dd < dI) { dI = dd; I = c.lab; }
+      if (isInk && !isInk[j] && dd < dF) { dF = dd; F = c.lab; }
+    });
+    near[q] = bi;
+    if (!F) amt[q] = 1;
+    else if (!I) amt[q] = 0;
+    else {
+      const v = [0, 1, 2].map(k => I[k] - F[k]), len = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] || 1;
+      amt[q] = clamp(((L[0] - F[0]) * v[0] + (L[1] - F[1]) * v[1] + (L[2] - F[2]) * v[2]) / len, 0, 1);
+    }
+  };
+  const key = rgb => (rgb[0] >> 2) << 12 | (rgb[1] >> 2) << 6 | rgb[2] >> 2;
+  return {
+    near: rgb => { const q = key(rgb); if (near[q] < 0) fill(q); return near[q]; },
+    amt: rgb => { const q = key(rgb); if (near[q] < 0) fill(q); return amt[q]; },
+  };
+}
+
+// Vorgabe je Hauptfarbe (c.auto): true = einfärben
+function paletteDefaults(pal, d, cov, w, h, bg) {
+  const K = pal.length, lut = colorLut(pal, null);
+  const label = new Int8Array(w * h).fill(-1);
+  for (let p = 0; p < w * h; p++) if (cov[p] >= 0.5 && d[p * 4 + 3] >= 128) label[p] = lut.near(pureColor(d, p * 4, cov[p], bg));
+  const ct = pal.map(() => new Float64Array(K + 1)); // letzte Spalte: Hintergrund
+  const touch = (a, b) => { if (a === b) return; if (a >= 0) ct[a][b < 0 ? K : b]++; if (b >= 0) ct[b][a < 0 ? K : a]++; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x;
+    if (x < w - 1) touch(label[p], label[p + 1]);
+    if (y < h - 1) touch(label[p], label[p + w]);
+  }
+  const dark = pal.map(c => c.lab[0] < LIGHT_L);
+  pal.forEach((c, i) => {
+    if (dark[i]) { c.auto = true; return; }
+    let all = 0, dk = 0;
+    for (let j = 0; j <= K; j++) { all += ct[i][j]; if (j < K && dark[j]) dk += ct[i][j]; }
+    c.auto = !(all > 0 && dk / all >= 0.5);
+  });
+  if (!pal.some(c => c.auto)) pal.forEach(c => { c.auto = true; });
+}
+
+// Hauptfarben einmal je Quelle bestimmen (cs.key), dann Deckung je Pixel mit dem Anteil „eingefärbt“ verrechnen.
+// Vor einer Hintergrundfarbe zählt zusätzlich, ob ein Pixel näher an einer Logofarbe als am Hintergrund liegt;
+// so reißen Glanzlichter und Verläufe keine Löcher.
+function applyColors(cs, d, cov, w, h, bg, key) {
+  if (cs.key !== key) {
+    cs.key = key; cs.override = {};
+    cs.palette = colorPalette(d, cov, w, h, bg);
+    if (cs.palette.length) paletteDefaults(cs.palette, d, cov, w, h, bg);
+  }
+  const pal = cs.palette;
+  if (!pal.length) return;
+  const isInk = pal.map((c, i) => cs.override[i] ?? c.auto);
+  const mixed = isInk.some(v => !v);
+  const lut = mixed ? colorLut(pal, isInk) : null;
+  let lutBg = null;
+  if (bg) {
+    // nur kräftige Logofarben (Glanzlichter in Blau, Rot …); Grautöne bleiben wie bisher, damit Schattierungen nicht zulaufen
+    const refs = pal.concat([{ lab: rgbToLab(bg[0], bg[1], bg[2]) }]);
+    const boost = refs.map((c, i) => i < pal.length && isInk[i] && Math.hypot(c.lab[1], c.lab[2]) > 12);
+    if (boost.some(Boolean)) lutBg = colorLut(refs, boost);
+  }
+  if (!lut && !lutBg) return;
+  for (let p = 0, i = 0; p < w * h; p++, i += 4) {
+    let v = cov[p];
+    if (lut && v > 0) v *= lut.amt(pureColor(d, i, v, bg));
+    if (lutBg && d[i + 3] > 200) { const a = lutBg.amt([d[i], d[i + 1], d[i + 2]]); if (a > v) v = a; }
+    cov[p] = v;
+  }
+}
+
+// SVG: Hauptfarben aus dem farbigen Raster, jede SVG-Farbe der nächsten Hauptfarbe zuordnen
+function svgColorState(item) {
+  const c = item.source, w = c.width, h = c.height;
+  const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  const cov = new Float32Array(w * h);
+  for (let p = 0; p < w * h; p++) cov[p] = d[p * 4 + 3] / 255;
+  const pal = colorPalette(d, cov, w, h, null);
+  if (pal.length) paletteDefaults(pal, d, cov, w, h, null);
+  const cs = { key: 'svg', palette: pal, override: {} };
+  item.svg.cols.forEach(col => {
+    const L = rgbToLab(col.rgb[0], col.rgb[1], col.rgb[2]);
+    if (col.bg) { col.auto = L[0] < LIGHT_L; return; } // dunkle Grundfläche gehört meist zum Logo (Plakette)
+    let bi = -1, bd = Infinity;
+    pal.forEach((p, j) => { const dd = dE(L, p.lab); if (dd < bd) { bd = dd; bi = j; } });
+    col.cluster = bd < 25 ? bi : -1; // seltene Farben ohne passende Hauptfarbe behalten die Grundregel
+  });
+  return cs;
+}
+function svgColorRoles(item) {
+  const cs = item.svgCs;
+  item.svgRoles = item.svg.cols.map(col => {
+    if (col.bg) return (cs.override.bg ?? col.auto) ? 'ink' : 'knock';
+    const c = cs.palette[col.cluster];
+    const ink = c ? (cs.override[col.cluster] ?? c.auto) : !col.white;
+    return ink ? 'ink' : 'knock';
+  });
 }
 
 /* ---------------------------------------------------------------- tracing */
@@ -544,10 +742,10 @@ function buildSvg(item, scale = 1) {
     const tr = `matrix(${fmt4(L.k)} 0 0 ${fmt4(L.k)} ${fmt4(L.tx - bb.x * L.k)} ${fmt4(L.ty - bb.y * L.k)})`;
     const ns = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"';
     if (!item.svg.knock) {
-      const inner = item.svg.inner.replaceAll('LPINK', color).replaceAll('LPKNOCK', 'none');
+      const inner = svgInner(item, color, 'none');
       return `<svg ${ns} ${size}><g transform="${tr}">${inner}</g></svg>`;
     }
-    const inner = item.svg.inner.replaceAll('LPINK', '#FFFFFF').replaceAll('LPKNOCK', '#000000');
+    const inner = svgInner(item, '#FFFFFF', '#000000');
     return `<svg ${ns} ${size}><defs><mask id="lp-knockout" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><g transform="${tr}">${inner}</g></mask></defs><rect width="${W}" height="${H}" fill="${color}" mask="url(#lp-knockout)"/></svg>`;
   }
   const d = curvesToD(item.T.curves, p => [L.tx + (p.x - bb.x) * L.k, L.ty + (p.y - bb.y) * L.k]);

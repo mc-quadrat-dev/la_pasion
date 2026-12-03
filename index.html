@@ -157,7 +157,18 @@
   .row input[type=range] { width: 100%; accent-color: var(--accent); }
   .row output { font-size: 12px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
   .row select { grid-column: 2 / 4; height: 30px; border: 1px solid var(--line); border-radius: 6px; background: #FFFFFF; padding: 0 6px; font-size: 13px; min-width: 0; }
-  .row[hidden] { display: none; }
+  .row[hidden], .hint[hidden] { display: none; }
+  .chips { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    width: 40px; height: 24px; border-radius: 12px; border: 1px solid var(--line); padding: 0; cursor: pointer; position: relative; overflow: hidden;
+    background: linear-gradient(90deg, var(--c) 50%, transparent 50%), conic-gradient(#E9E4DA 25%, #FFFFFF 0 50%, #E9E4DA 0 75%, #FFFFFF 0) 0 0 / 8px 8px;
+    transition: transform .12s, border-color .12s;
+  }
+  .chip.bg { border-radius: 5px; }
+  .chip[aria-pressed="true"] { background: linear-gradient(90deg, var(--c) 50%, #B7AD9C 50%); }
+  .chip:hover { transform: translateY(-1px); border-color: var(--ink-3); }
+  .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .hint { margin: -6px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--ink-3); }
   .sep { height: 1px; background: var(--line); margin: 2px 0; }
   .panel .reset { align-self: flex-end; border: 0; background: none; color: var(--ink-2); font-size: 12.5px; cursor: pointer; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; }
 
@@ -280,12 +291,12 @@
       <h3>Verfeinern</h3>
       <div class="row"><label for="pPad">Innenabstand</label><input type="range" id="pPad" data-k="padding" data-unit="%" min="0" max="35" step="1"><output></output></div>
       <div class="sep"></div>
+      <div class="row" id="rowColors"><label>Farben</label><div class="chips" id="chips"></div></div>
+      <p class="hint" id="colorsHint">Links das Original, rechts das Ergebnis. Ein Klick wechselt zwischen einfärben und frei lassen.</p>
       <div class="row" id="rowVector"><label for="pVector">Methode</label><select id="pVector" data-k="vector">
         <option value="auto">Automatisch</option><option value="recolor">Original-Vektoren umfärben</option><option value="trace">Nachzeichnen</option></select></div>
       <div class="row" data-raster><label for="pMode">Hintergrund</label><select id="pMode" data-k="mode">
         <option value="auto">Automatisch erkennen</option><option value="bg">Hintergrundfarbe entfernen</option><option value="alpha">Transparenz übernehmen</option></select></div>
-      <div class="row" data-raster id="rowKnock"><label for="pKnock">Weiß ausstanzen</label><select id="pKnock" data-k="knockout">
-        <option value="auto">Automatisch</option><option value="on">Ja</option><option value="off">Nein</option></select></div>
       <div class="row" data-raster title="Höher: helle Störungen verschwinden. Niedriger: sehr helle Logoteile bleiben erhalten."><label for="pTol">Toleranz</label><input type="range" id="pTol" data-k="tolerance" data-unit="%" min="0" max="40" step="1"><output></output></div>
       <div class="row" data-raster title="Macht Linien und Schrift dünner oder kräftiger."><label for="pWeight">Strichstärke</label><input type="range" id="pWeight" data-k="weight" min="-50" max="50" step="1"><output></output></div>
       <div class="row" data-raster title="Hilft bei unscharfen oder gerasterten JPGs."><label for="pSmooth">Glätten</label><input type="range" id="pSmooth" data-k="smooth" data-unit="px" min="0" max="6" step="1"><output></output></div>
