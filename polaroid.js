@@ -113,16 +113,24 @@ const Sound = (() => {
     play(name, arg) {
       if (!on) return;
       const c = ensure(); if (!c) return;
-      const t = c.currentTime + 0.01;
-      try {
-        if (name === 'shutter' && playSample('shutter', t)) return;
-        if (name === 'motor' && playSample('print', t)) return;
-        SFX[name](t, arg);
-      } catch (e) { /* Ton ist Beiwerk */ }
+      const fire = () => {
+        const t = c.currentTime + 0.01;
+        try {
+          if (name === 'shutter' && playSample('shutter', t)) return;
+          if (name === 'motor' && playSample('print', t)) return;
+          SFX[name](t, arg);
+        } catch (e) { /* Ton ist Beiwerk */ }
+      };
+      if (c.state === 'running') { fire(); return; }
+      // Ton noch gesperrt (z. B. Logo per Drag & Drop, bevor auf die Seite geklickt wurde):
+      // Browser geben den Ton erst nach einem Klick frei. Dann nur abspielen, wenn das sofort geht, nie verspätet.
+      const asked = performance.now();
+      c.resume().then(() => { if (performance.now() - asked < 150) fire(); }).catch(() => {});
     },
   };
 })();
-['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, () => Sound.unlock(), { capture: true }));
+// Ton früh vorbereiten; freigegeben wird er vom Browser erst bei Klick oder Taste
+['pointerdown', 'keydown', 'dragenter'].forEach(ev => window.addEventListener(ev, () => Sound.unlock(), { capture: true }));
 
 /* ================================================================ Bühne einpassen */
 function fit() {
